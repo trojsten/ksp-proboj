@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -93,11 +94,12 @@ func cmdReadPlayer(m *Match, args []string, _ string) libproboj.RunnerResponse {
 	// Parse optional timeout multiplier
 	multiplier := 1.0 // Default multiplier (no change)
 	if len(args) > 1 {
-		multiplier, err := strconv.ParseFloat(args[1], 64)
-		if err != nil || multiplier <= 0 {
+		parsed, err := strconv.ParseFloat(args[1], 64)
+		if err != nil || !(parsed > 0) || math.IsInf(parsed, 0) {
 			m.Log.Error("Invalid timeout multiplier", "player", player, "multiplier", args[1])
 			return libproboj.RunnerResponse{Status: libproboj.Error}
 		}
+		multiplier = parsed
 	}
 
 	actualTimeout := timeout * multiplier
