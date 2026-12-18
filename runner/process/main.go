@@ -45,8 +45,6 @@ type Process struct {
 	pid int
 	// started indicates whether the process has been started
 	started bool
-	// ended indicates whether the process has terminated
-	ended bool
 	// paused indicates whether the process is currently paused
 	paused bool
 	// exitChan is closed when the process exits
@@ -103,24 +101,7 @@ func NewProcess(options Options) (p Process, err error) {
 	return
 }
 
-func (p *Process) run() error {
-	err := p.cmd.Start()
-	if err != nil {
-		return err
-	}
-
-	p.pid = p.cmd.Process.Pid
-
-	err = p.cmd.Wait()
-	if exiterr, ok := err.(*exec.ExitError); ok {
-		p.Exit = exiterr.ExitCode()
-	} else {
-		return err
-	}
-	return nil
-}
-
-// Start begins process execution in a goroutine.
+// Start begins process execution synchronously and waits for exit in a goroutine.
 // Returns a channel that will be closed when the process exits.
 func (p *Process) Start() chan struct{} {
 	if p.started {
@@ -129,12 +110,20 @@ func (p *Process) Start() chan struct{} {
 	}
 	p.started = true
 
+	if err := p.cmd.Start(); err != nil {
+		p.Error = err
+		close(p.exitChan)
+		return p.exitChan
+	}
+	p.pid = p.cmd.Process.Pid
+
 	go func() {
-		err := p.run()
-		if err != nil {
+		err := p.cmd.Wait()
+		if exiterr, ok := err.(*exec.ExitError); ok {
+			p.Exit = exiterr.ExitCode()
+		} else if err != nil {
 			p.Error = err
 		}
-		p.ended = true
 		close(p.exitChan)
 	}()
 	return p.exitChan
@@ -147,12 +136,20 @@ func (p *Process) OnExit() chan struct{} {
 
 // IsRunning returns true if the process has been started and has not yet ended.
 func (p *Process) IsRunning() bool {
-	return p.started && !p.ended
+	if !p.started {
+		return false
+	}
+	select {
+	case <-p.exitChan:
+		return false
+	default:
+		return true
+	}
 }
 
 // Kill terminates the process forcefully.
 func (p *Process) Kill() error {
-	if !p.IsRunning() || p.pid == 0 {
+	if !p.IsRunning() {
 		return fmt.Errorf("process is not running")
 	}
 
@@ -170,7 +167,7 @@ func (p *Process) Kill() error {
 // Pause suspends process execution (platform-dependent).
 // Uses SIGSTOP on Unix systems.
 func (p *Process) Pause() error {
-	if !p.IsRunning() || p.pid == 0 {
+	if !p.IsRunning() {
 		return fmt.Errorf("process is not running")
 	}
 
@@ -178,14 +175,17 @@ func (p *Process) Pause() error {
 		return fmt.Errorf("process is already paused")
 	}
 
+	if err := pauseProcess(p.pid); err != nil {
+		return err
+	}
 	p.paused = true
-	return pauseProcess(p.pid)
+	return nil
 }
 
 // Resume resumes process execution (platform-dependent).
 // Uses SIGCONT on Unix systems.
 func (p *Process) Resume() error {
-	if !p.IsRunning() || p.pid == 0 {
+	if !p.IsRunning() {
 		return fmt.Errorf("process is not running")
 	}
 
@@ -193,8 +193,11 @@ func (p *Process) Resume() error {
 		return fmt.Errorf("process is not paused")
 	}
 
+	if err := resumeProcess(p.pid); err != nil {
+		return err
+	}
 	p.paused = false
-	return resumeProcess(p.pid)
+	return nil
 }
 
 // IsPaused returns true if the process is currently paused.
